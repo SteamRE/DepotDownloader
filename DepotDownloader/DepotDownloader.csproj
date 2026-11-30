@@ -43,7 +43,7 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <PackageReference Include="protobuf-net" Version="3.4.40" />
+    <PackageReference Include="protobuf-net" Version="3.4.51" />
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <PackageReference Include="SteamKit2" Version="4.0.0-Beta.2" />
   </ItemGroup>
