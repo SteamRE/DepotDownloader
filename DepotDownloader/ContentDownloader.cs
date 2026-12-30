@@ -964,6 +964,19 @@ namespace DepotDownloader
             var files = depotFilesData.filteredFiles.Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory)).ToArray();
             var networkChunkQueue = new ConcurrentQueue<(FileStreamData fileStreamData, DepotManifest.FileData fileData, DepotManifest.ChunkData chunk)>();
 
+            Dictionary<string, DepotManifest.FileData> previousFiles = null;
+            if (depotFilesData.previousManifest != null)
+            {
+                previousFiles = new Dictionary<string, DepotManifest.FileData>(depotFilesData.previousManifest.Files.Count);
+                foreach (var previousFile in depotFilesData.previousManifest.Files)
+                {
+                    if (!previousFiles.TryAdd(previousFile.FileName, previousFile))
+                    {
+                        Console.WriteLine("Warning: Previous manifest for depot {0} lists {1} more than once.", depot.DepotId, previousFile.FileName);
+                    }
+                }
+            }
+
             var parallelOptions = new ParallelOptions
             {
                 MaxDegreeOfParallelism = Config.MaxDownloads,
@@ -973,7 +986,7 @@ namespace DepotDownloader
             await Parallel.ForEachAsync(files, parallelOptions, async (file, cancellationToken) =>
             {
                 await Task.Yield();
-                DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, file, networkChunkQueue);
+                DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, previousFiles, file, networkChunkQueue);
             });
 
             await Parallel.ForEachAsync(networkChunkQueue, parallelOptions, async (q, cancellationToken) =>
@@ -1023,6 +1036,7 @@ namespace DepotDownloader
             CancellationTokenSource cts,
             GlobalDownloadCounter downloadCounter,
             DepotFilesData depotFilesData,
+            Dictionary<string, DepotManifest.FileData> previousFiles,
             DepotManifest.FileData file,
             ConcurrentQueue<(FileStreamData, DepotManifest.FileData, DepotManifest.ChunkData)> networkChunkQueue)
         {
@@ -1031,12 +1045,7 @@ namespace DepotDownloader
             var depot = depotFilesData.depotDownloadInfo;
             var stagingDir = depotFilesData.stagingDir;
             var depotDownloadCounter = depotFilesData.depotCounter;
-            var oldProtoManifest = depotFilesData.previousManifest;
-            DepotManifest.FileData oldManifestFile = null;
-            if (oldProtoManifest != null)
-            {
-                oldManifestFile = oldProtoManifest.Files.SingleOrDefault(f => f.FileName == file.FileName);
-            }
+            var oldManifestFile = previousFiles?.GetValueOrDefault(file.FileName);
 
             var fileFinalPath = Path.Combine(depot.InstallDir, file.FileName);
             var fileStagingPath = Path.Combine(stagingDir, file.FileName);
@@ -1085,10 +1094,16 @@ namespace DepotDownloader
 
                         var matchingChunks = new List<ChunkMatch>();
 
+                        // A chunk ID can appear more than once in a file. TryAdd keeps the first one.
+                        var oldChunks = new Dictionary<byte[], DepotManifest.ChunkData>(oldManifestFile.Chunks.Count, new ChunkIdComparer());
+                        foreach (var oldFileChunk in oldManifestFile.Chunks)
+                        {
+                            oldChunks.TryAdd(oldFileChunk.ChunkID, oldFileChunk);
+                        }
+
                         foreach (var chunk in file.Chunks)
                         {
-                            var oldChunk = oldManifestFile.Chunks.FirstOrDefault(c => c.ChunkID.SequenceEqual(chunk.ChunkID));
-                            if (oldChunk != null)
+                            if (oldChunks.TryGetValue(chunk.ChunkID, out var oldChunk))
                             {
                                 matchingChunks.Add(new ChunkMatch(oldChunk, chunk));
                             }
