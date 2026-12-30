@@ -70,7 +70,7 @@ namespace DepotDownloader
             /// <summary>
             /// Gets the hash of this file.
             /// </summary>
-            [ProtoMember(5)]
+            [ProtoMember(5, OverwriteList = true)]
             public byte[] FileHash { get; private set; }
         }
 
@@ -93,13 +93,13 @@ namespace DepotDownloader
             /// <summary>
             /// Gets the SHA-1 hash chunk id.
             /// </summary>
-            [ProtoMember(1)]
+            [ProtoMember(1, OverwriteList = true)]
             public byte[] ChunkID { get; private set; }
 
             /// <summary>
             /// Gets the expected Adler32 checksum of this chunk.
             /// </summary>
-            [ProtoMember(2)]
+            [ProtoMember(2, OverwriteList = true)]
             public byte[] Checksum { get; private set; }
 
             /// <summary>
