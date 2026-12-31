@@ -282,7 +282,7 @@ namespace DepotDownloader
         public async Task RequestCDNAuthToken(uint appid, uint depotid, Server server)
         {
             var cdnKey = (depotid, server.Host);
-            var completion = new TaskCompletionSource<SteamContent.CDNAuthToken>();
+            var completion = new TaskCompletionSource<SteamContent.CDNAuthToken>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             if (bAborted || !CDNAuthTokens.TryAdd(cdnKey, completion))
             {
@@ -291,16 +291,26 @@ namespace DepotDownloader
 
             DebugLog.WriteLine(nameof(Steam3Session), $"Requesting CDN auth token for {server.Host}");
 
-            var cdnAuth = await steamContent.GetCDNAuthToken(appid, depotid, server.Host);
-
-            Console.WriteLine($"Got CDN auth token for {server.Host} result: {cdnAuth.Result} (expires {cdnAuth.Expiration})");
-
-            if (cdnAuth.Result != EResult.OK)
+            try
             {
-                return;
-            }
+                var cdnAuth = await steamContent.GetCDNAuthToken(appid, depotid, server.Host).WaitAsync(TimeSpan.FromSeconds(30));
 
-            completion.TrySetResult(cdnAuth);
+                Console.WriteLine($"Got CDN auth token for {server.Host} result: {cdnAuth.Result} (expires {cdnAuth.Expiration})");
+
+                if (cdnAuth.Result == EResult.OK)
+                {
+                    completion.TrySetResult(cdnAuth);
+                    return;
+                }
+
+                CDNAuthTokens.TryRemove(cdnKey, out _);
+                completion.TrySetException(new InvalidOperationException($"CDN auth token denied for {server.Host}: {cdnAuth.Result}"));
+            }
+            catch (Exception ex)
+            {
+                CDNAuthTokens.TryRemove(cdnKey, out _);
+                completion.TrySetException(ex);
+            }
         }
 
         public async Task CheckAppBetaPassword(uint appid, string password)
