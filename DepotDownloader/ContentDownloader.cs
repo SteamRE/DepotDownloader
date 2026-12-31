@@ -682,6 +682,11 @@ namespace DepotDownloader
             public FileStream fileStream;
             public SemaphoreSlim fileLock;
             public int chunksToDownload;
+            public readonly object writeSync = new();
+            public readonly Dictionary<long, (byte[] Data, int Written, TaskCompletionSource<object> Completion)> pendingWrites = new();
+            public long[] sortedOffsets = Array.Empty<long>();
+            public int nextWriteIndex;
+            public readonly SemaphoreSlim writeSignal = new(0);
         }
 
         private class GlobalDownloadCounter
@@ -1225,11 +1230,14 @@ namespace DepotDownloader
                 PlatformUtilities.SetExecutable(fileFinalPath, false);
             }
 
+            neededChunks.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+
             var fileStreamData = new FileStreamData
             {
                 fileStream = null,
                 fileLock = new SemaphoreSlim(1),
-                chunksToDownload = neededChunks.Count
+                chunksToDownload = neededChunks.Count,
+                sortedOffsets = neededChunks.Select(chunk => (long)chunk.Offset).ToArray()
             };
 
             foreach (var chunk in neededChunks)
@@ -1338,23 +1346,81 @@ namespace DepotDownloader
                 // Throw the cancellation exception if requested so that this task is marked failed
                 cts.Token.ThrowIfCancellationRequested();
 
-                try
+                // Write chunks in offset order even though downloads finish out of order.
+                // Random first-touch writes into huge pre-allocated files can be orders of
+                // magnitude slower (observed ~100s per 1MB chunk on Windows) than sequential
+                // writes, which are effectively instant.
+                var myCompletion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                lock (fileStreamData.writeSync)
                 {
-                    await fileStreamData.fileLock.WaitAsync().ConfigureAwait(false);
+                    fileStreamData.pendingWrites[(long)chunk.Offset] = (chunkBuffer, written, myCompletion);
+                }
 
-                    if (fileStreamData.fileStream == null)
+                fileStreamData.writeSignal.Release();
+
+                while (true)
+                {
+                    var wrote = false;
+                    byte[] writeData = null;
+                    var writeLen = 0;
+                    long writeOffset = 0;
+                    TaskCompletionSource<object> writeCompletion = null;
+
+                    await fileStreamData.fileLock.WaitAsync().ConfigureAwait(false);
+                    try
                     {
-                        var fileFinalPath = Path.Combine(depot.InstallDir, file.FileName);
-                        fileStreamData.fileStream = File.Open(fileFinalPath, FileMode.Open);
+                        lock (fileStreamData.writeSync)
+                        {
+                            if (fileStreamData.nextWriteIndex < fileStreamData.sortedOffsets.Length &&
+                                fileStreamData.pendingWrites.TryGetValue(fileStreamData.sortedOffsets[fileStreamData.nextWriteIndex], out var entry))
+                            {
+                                writeOffset = fileStreamData.sortedOffsets[fileStreamData.nextWriteIndex];
+                                (writeData, writeLen, writeCompletion) = entry;
+                                fileStreamData.pendingWrites.Remove(writeOffset);
+                                fileStreamData.nextWriteIndex++;
+                                wrote = true;
+                            }
+                        }
+
+                        if (wrote)
+                        {
+                            if (fileStreamData.fileStream == null)
+                            {
+                                var fileFinalPath = Path.Combine(depot.InstallDir, file.FileName);
+                                fileStreamData.fileStream = File.Open(fileFinalPath, FileMode.Open);
+                            }
+
+                            fileStreamData.fileStream.Seek(writeOffset, SeekOrigin.Begin);
+                            await fileStreamData.fileStream.WriteAsync(writeData.AsMemory(0, writeLen), cts.Token).ConfigureAwait(false);
+                        }
+                    }
+                    finally
+                    {
+                        fileStreamData.fileLock.Release();
                     }
 
-                    fileStreamData.fileStream.Seek((long)chunk.Offset, SeekOrigin.Begin);
-                    await fileStreamData.fileStream.WriteAsync(chunkBuffer.AsMemory(0, written), cts.Token);
+                    if (wrote)
+                    {
+                        writeCompletion.TrySetResult(null);
+                        fileStreamData.writeSignal.Release();
+
+                        if (writeOffset == (long)chunk.Offset)
+                        {
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        if (myCompletion.Task.IsCompleted)
+                        {
+                            break;
+                        }
+
+                        await fileStreamData.writeSignal.WaitAsync(cts.Token).ConfigureAwait(false);
+                    }
                 }
-                finally
-                {
-                    fileStreamData.fileLock.Release();
-                }
+
+                await myCompletion.Task.ConfigureAwait(false);
             }
             finally
             {
@@ -1366,6 +1432,7 @@ namespace DepotDownloader
             {
                 fileStreamData.fileStream?.Dispose();
                 fileStreamData.fileLock.Dispose();
+                fileStreamData.writeSignal.Dispose();
             }
 
             ulong sizeDownloaded = 0;
