@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using QRCoder;
@@ -714,9 +715,23 @@ namespace DepotDownloader
 
             Console.WriteLine("Use the Steam Mobile App to sign in with this QR code:");
 
+            // Some Windows code pages (e.g. 932 and 949) have no block character and would print question marks instead
+            var encoding = Console.OutputEncoding;
+            var canPrintBlocks = encoding.GetString(encoding.GetBytes("█")) == "█";
+
+            if (!canPrintBlocks)
+            {
+                Console.OutputEncoding = Encoding.UTF8;
+            }
+
             foreach (var line in qrCodeAsAsciiArt)
             {
                 Console.WriteLine(line);
+            }
+
+            if (!canPrintBlocks)
+            {
+                Console.OutputEncoding = encoding;
             }
         }
     }
